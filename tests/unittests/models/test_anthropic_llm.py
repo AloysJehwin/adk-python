@@ -4887,6 +4887,90 @@ async def test_sampling_config_sent_on_sdk_v2_when_header_pins_2023_06_01(
   assert not [w for w in caught if issubclass(w.category, UserWarning)]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_http_options_headers_and_timeout_are_sent(
+    stream, generate_content_response
+):
+  """http_options headers and timeout reach messages.create on both paths."""
+  client = AsyncAnthropic(api_key="placeholder-not-a-real-key")
+  llm = AnthropicLlm(model="claude-sonnet-4-20250514", client=client)
+  request = LlmRequest(
+      model="claude-sonnet-4-20250514",
+      contents=[Content(role="user", parts=[Part.from_text(text="Hello")])],
+      config=types.GenerateContentConfig(
+          http_options=types.HttpOptions(
+              headers={"x-request-id": "abc123"}, timeout=1500
+          )
+      ),
+  )
+
+  async def reply(**kwargs):
+    if kwargs.get("stream"):
+      return _make_mock_stream_events([])
+    return generate_content_response
+
+  with mock.patch.object(
+      client.messages, "create", autospec=True, side_effect=reply
+  ) as create:
+    _ = [
+        resp
+        async for resp in llm.generate_content_async(request, stream=stream)
+    ]
+
+  create.assert_called_once()
+  assert create.call_args.kwargs["extra_headers"] == {"x-request-id": "abc123"}
+  # HttpOptions.timeout is milliseconds; the Anthropic SDK takes seconds.
+  assert create.call_args.kwargs["timeout"] == 1.5
+
+
+@pytest.mark.parametrize(
+    "http_options",
+    [None, types.HttpOptions(), types.HttpOptions(headers={})],
+)
+def test_build_anthropic_kwargs_without_http_options_keeps_sdk_defaults(
+    http_options,
+):
+  """No headers or timeout in http_options leaves the SDK defaults alone."""
+  llm = AnthropicLlm(model="claude-sonnet-4-20250514")
+  request = LlmRequest(
+      model="claude-sonnet-4-20250514",
+      contents=[Content(role="user", parts=[Part.from_text(text="Hello")])],
+      config=types.GenerateContentConfig(http_options=http_options),
+  )
+  kwargs = llm._build_anthropic_kwargs(
+      request,
+      [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}],
+      NOT_GIVEN,
+      NOT_GIVEN,
+      NOT_GIVEN,
+  )
+  assert "extra_headers" not in kwargs
+  assert "timeout" not in kwargs
+
+
+def test_claude_build_anthropic_kwargs_sends_http_options(claude_llm):
+  """Claude on Vertex goes through the same builder and keeps http_options."""
+  request = LlmRequest(
+      model="claude-3-5-sonnet-v2@20241022",
+      contents=[Content(role="user", parts=[Part.from_text(text="Hello")])],
+      config=types.GenerateContentConfig(
+          http_options=types.HttpOptions(
+              headers={"x-request-id": "abc123"}, timeout=500
+          )
+      ),
+  )
+  kwargs = claude_llm._build_anthropic_kwargs(
+      request,
+      [{"role": "user", "content": [{"type": "text", "text": "Hello"}]}],
+      NOT_GIVEN,
+      NOT_GIVEN,
+      NOT_GIVEN,
+  )
+  assert kwargs["extra_headers"] == {"x-request-id": "abc123"}
+  assert kwargs["timeout"] == 0.5
+
+
 def test_build_anthropic_kwargs_accepts_five_positional_args(monkeypatch):
   """_build_anthropic_kwargs keeps client optional for direct callers."""
   monkeypatch.setattr(anthropic_llm.anthropic, "__version__", "1.17.0")
