@@ -4973,8 +4973,14 @@ class LiteLlm(BaseLlm):
           http_opts.retry_options is not None
           and http_opts.retry_options.attempts is not None
       ):
-        # LiteLLM accepts num_retries as a top-level parameter.
-        completion_args["num_retries"] = http_opts.retry_options.attempts
+        # HttpRetryOptions.attempts counts the first request, but LiteLLM's
+        # num_retries counts only the retries after it, so attempts=1 means
+        # no retries. LiteLLM also copies num_retries into the OpenAI SDK's
+        # max_retries, so OpenAI-SDK routes can still send more than
+        # `attempts` requests when attempts > 1.
+        completion_args["num_retries"] = max(
+            http_opts.retry_options.attempts - 1, 0
+        )
 
       if http_opts.extra_body is not None:
         completion_args["extra_body"] = http_opts.extra_body

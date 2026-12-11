@@ -13036,10 +13036,14 @@ async def test_generate_content_async_converts_http_options_timeout_to_seconds(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attempts", "expected_num_retries"),
+    [(0, 0), (1, 0), (2, 1), (3, 2), (5, 4)],
+)
 async def test_generate_content_async_passes_http_options_retry_options(
-    mock_acompletion, lite_llm_instance
+    mock_acompletion, lite_llm_instance, attempts, expected_num_retries
 ):
-  """Test that http_options.retry_options is forwarded to litellm."""
+  """attempts includes the first request; LiteLLM's num_retries does not."""
 
   llm_request = LlmRequest(
       contents=[
@@ -13050,7 +13054,7 @@ async def test_generate_content_async_passes_http_options_retry_options(
       config=types.GenerateContentConfig(
           http_options=types.HttpOptions(
               retry_options=types.HttpRetryOptions(
-                  attempts=3,
+                  attempts=attempts,
               )
           )
       ),
@@ -13061,8 +13065,37 @@ async def test_generate_content_async_passes_http_options_retry_options(
 
   mock_acompletion.assert_called_once()
   _, kwargs = mock_acompletion.call_args
-  assert "num_retries" in kwargs
-  assert kwargs["num_retries"] == 3
+  assert kwargs["num_retries"] == expected_num_retries
+  # max_retries is only read by OpenAI-SDK routes; setting it would turn
+  # retries off for every other provider.
+  assert "max_retries" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_generate_content_async_without_retry_attempts_omits_num_retries(
+    mock_acompletion, lite_llm_instance
+):
+  """Without attempts, LiteLLM keeps its own retry default."""
+
+  llm_request = LlmRequest(
+      contents=[
+          types.Content(
+              role="user", parts=[types.Part.from_text(text="Test prompt")]
+          )
+      ],
+      config=types.GenerateContentConfig(
+          http_options=types.HttpOptions(
+              retry_options=types.HttpRetryOptions(initial_delay=1.0)
+          )
+      ),
+  )
+
+  async for _ in lite_llm_instance.generate_content_async(llm_request):
+    pass
+
+  mock_acompletion.assert_called_once()
+  _, kwargs = mock_acompletion.call_args
+  assert "num_retries" not in kwargs
 
 
 @pytest.mark.asyncio
